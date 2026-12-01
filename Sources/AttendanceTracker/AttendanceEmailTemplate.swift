@@ -7,6 +7,8 @@ struct AttendanceEmailName: Equatable {
 
 enum AttendanceEmailTemplate {
     static let defaultsKey = "attendanceEmailTemplate"
+    static let subjectDefaultsKey = "attendanceEmailSubject"
+    static let defaultSubjectTemplate = "Attendance data: {{start_date}} – {{end_date}}"
 
     static let defaultTemplate = """
     Hello {{forename}},
@@ -55,6 +57,12 @@ enum AttendanceEmailTemplate {
             .replacingOccurrences(of: "{{start_date}}", with: startDate)
             .replacingOccurrences(of: "{{end_date}}", with: endDate)
             .replacingOccurrences(of: "{{attendance_details}}", with: attendanceDetails)
+    }
+
+    static func renderSubject(_ template: String, startDate: String, endDate: String) -> String {
+        template
+            .replacingOccurrences(of: "{{start_date}}", with: startDate)
+            .replacingOccurrences(of: "{{end_date}}", with: endDate)
     }
 
     private static func nameWords(in value: String) -> String {

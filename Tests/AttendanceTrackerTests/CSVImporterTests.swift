@@ -16,12 +16,13 @@ struct CSVImporterTests {
         try exportsAReportThatCanBeImportedAgain()
         try parsesDemoAttendanceDataset()
         try rendersAttendanceEmailTemplatePlaceholders()
+        try rendersEmailSubjectDatePlaceholders()
         try selectsReportsForAttendanceEmail()
         try parsesRosterNameForEmailPersonalization()
         try removesSingleLetterNameWords()
         try parsesForenamesFromWorkbookColumns()
         try generatesSafeOutlookMailMergeScripts()
-        print("All 18 tests passed.")
+        print("All 19 tests passed.")
     }
 
     private static func selectsReportsForAttendanceEmail() throws {
@@ -68,6 +69,18 @@ struct CSVImporterTests {
         try expect(
             rendered == "Hello Alex (Alex Example), 1 January 2026 to 31 January 2026:\nAttendance: 9 of 10",
             "Expected all supported email template placeholders to be replaced."
+        )
+    }
+
+    private static func rendersEmailSubjectDatePlaceholders() throws {
+        let rendered = AttendanceEmailTemplate.renderSubject(
+            "Attendance update: {{start_date}} to {{end_date}}",
+            startDate: "1 Jan 2026",
+            endDate: "31 Jan 2026"
+        )
+        try expect(
+            rendered == "Attendance update: 1 Jan 2026 to 31 Jan 2026",
+            "Expected the custom email subject to render its date placeholders."
         )
     }
 

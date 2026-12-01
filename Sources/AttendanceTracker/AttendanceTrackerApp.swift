@@ -7,6 +7,7 @@ private struct StudentEmailCandidate {
     let email: String?
     var rosterName: String? = nil
     var workbookName: StudentNameRecord? = nil
+    var hasZeroAttendance = false
 
     var displayName: String {
         if let workbookName {
@@ -74,6 +75,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var emailEndPicker: NSDatePicker?
     private var emailAllReportsButton: NSButton?
     private var emailStudentTable: NSTableView?
+    private var emailSubjectField: NSTextField?
     private var emailTemplateView: NSTextView?
     private var emailSelectionButton: NSButton?
     private var emailAutomaticSendButton: NSButton?
@@ -379,6 +381,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             checkbox.tag = row
             checkbox.state = selectedEmailStudentNumbers.contains(candidate.studentNumber) ? .on : .off
             checkbox.isEnabled = candidate.recipient != nil
+            if candidate.hasZeroAttendance {
+                checkbox.attributedTitle = NSAttributedString(
+                    string: checkbox.title,
+                    attributes: [.foregroundColor: NSColor.systemRed]
+                )
+            }
             return checkbox
         }
 
@@ -489,6 +497,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         panel.title = "Email Attendance"
         panel.isReleasedWhenClosed = false
         panel.delegate = self
+        panel.contentMinSize = NSSize(width: 760, height: 300)
 
         let title = NSTextField(labelWithString: "Prepare attendance emails")
         title.font = .systemFont(ofSize: 20, weight: .semibold)
@@ -553,16 +562,26 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         templateTitle.font = .systemFont(ofSize: 10, weight: .semibold)
         templateTitle.textColor = .secondaryLabelColor
         let resetTemplateButton = button(
-            "Restore default",
+            "Restore defaults",
             symbol: "arrow.counterclockwise",
-            action: #selector(resetEmailTemplate)
+            action: #selector(resetEmailDefaults)
         )
-        let templateHeading = NSStackView(views: [templateTitle, spacer(), resetTemplateButton])
+        let saveTemplateButton = button(
+            "Save",
+            symbol: "square.and.arrow.down",
+            action: #selector(saveEmailDefaults)
+        )
+        let templateHeading = NSStackView(views: [templateTitle, spacer(), resetTemplateButton, saveTemplateButton])
         templateHeading.orientation = .horizontal
         templateHeading.alignment = .centerY
 
+        let subjectField = NSTextField(string: savedEmailSubject)
+        subjectField.font = .systemFont(ofSize: 12)
+        emailSubjectField = subjectField
+        let subjectControl = labeledControl("Subject", control: subjectField)
+
         let templateHelp = secondaryLabel(
-            "Personalize each email. Placeholders: {{forename}}, {{name}}, {{start_date}}, {{end_date}}, {{attendance_details}}."
+            "Subject placeholders: {{start_date}}, {{end_date}}. Message placeholders: {{forename}}, {{name}}, {{start_date}}, {{end_date}}, {{attendance_details}}."
         )
         templateHelp.font = .systemFont(ofSize: 11)
         templateHelp.lineBreakMode = .byWordWrapping
@@ -595,10 +614,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let actionRow = NSStackView(views: [automaticSendButton, spacer(), cancelButton, submitButton])
         actionRow.orientation = .horizontal
         actionRow.spacing = 8
+        actionRow.translatesAutoresizingMaskIntoConstraints = false
 
         let content = NSStackView(views: [
             title, description, dateRange, allReportsButton, rangeHelp, countLabel, selectAllButton, studentsScroll,
-            templateHeading, templateHelp, templateScroll, actionRow
+            templateHeading, subjectControl, templateHelp, templateScroll
         ])
         content.orientation = .vertical
         content.alignment = .leading
@@ -614,9 +634,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             content.topAnchor.constraint(equalTo: container.topAnchor, constant: 20),
             studentsScroll.widthAnchor.constraint(equalTo: content.widthAnchor),
             studentsScroll.heightAnchor.constraint(equalToConstant: 190),
+            subjectControl.widthAnchor.constraint(equalTo: content.widthAnchor),
+            subjectField.widthAnchor.constraint(equalTo: subjectControl.widthAnchor),
             templateScroll.widthAnchor.constraint(equalTo: content.widthAnchor),
-            templateScroll.heightAnchor.constraint(equalToConstant: 150),
-            actionRow.widthAnchor.constraint(equalTo: content.widthAnchor)
+            templateScroll.heightAnchor.constraint(equalToConstant: 150)
         ])
         container.layoutSubtreeIfNeeded()
         let documentHeight = content.fittingSize.height + 38
@@ -628,7 +649,24 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         formScrollView.autohidesScrollers = true
         formScrollView.borderType = .noBorder
         formScrollView.documentView = container
-        panel.contentView = formScrollView
+        formScrollView.translatesAutoresizingMaskIntoConstraints = false
+
+        let panelContent = NSView()
+        panelContent.addSubview(formScrollView)
+        panelContent.addSubview(actionRow)
+        NSLayoutConstraint.activate([
+            formScrollView.leadingAnchor.constraint(equalTo: panelContent.leadingAnchor),
+            formScrollView.trailingAnchor.constraint(equalTo: panelContent.trailingAnchor),
+            formScrollView.topAnchor.constraint(equalTo: panelContent.topAnchor),
+            formScrollView.bottomAnchor.constraint(equalTo: actionRow.topAnchor, constant: -10),
+            actionRow.leadingAnchor.constraint(equalTo: panelContent.leadingAnchor, constant: 22),
+            actionRow.trailingAnchor.constraint(equalTo: panelContent.trailingAnchor, constant: -22),
+            actionRow.bottomAnchor.constraint(equalTo: panelContent.bottomAnchor, constant: -18)
+        ])
+        panel.contentView = panelContent
+        let availableHeight = (window.screen ?? NSScreen.main)?.visibleFrame.height ?? 700
+        let desiredHeight = documentHeight + actionRow.fittingSize.height + 28
+        panel.setContentSize(NSSize(width: 760, height: min(desiredHeight, max(300, availableHeight - 80))))
         emailPanel = panel
         refreshEmailStudentList()
         window.beginSheet(panel)
@@ -660,7 +698,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
         let emailFont = attendanceEmailFont()
         service.recipients = [recipient]
-        service.subject = "Attendance data: \(report.periodStart.formatted(date: .abbreviated, time: .omitted)) – \(report.periodEnd.formatted(date: .abbreviated, time: .omitted))"
+        service.subject = AttendanceEmailTemplate.renderSubject(
+            savedEmailSubject,
+            startDate: report.periodStart.formatted(date: .abbreviated, time: .omitted),
+            endDate: report.periodEnd.formatted(date: .abbreviated, time: .omitted)
+        )
         let body = attendanceEmailBody(
             for: candidate,
             reports: [(report, student)],
@@ -713,12 +755,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let reports = emailReports(start: start, end: end)
 
         var studentsByNumber: [String: AttendanceStudent] = [:]
+        var studentsWithZeroAttendance = Set<String>()
         for report in reports {
             let visibleReport = report.excludingStudentsTakingOnly(
                 module: "COM668",
                 accordingTo: studentRoster
             )
             for student in visibleReport.students {
+                if student.attendancePercentage == 0 {
+                    studentsWithZeroAttendance.insert(student.studentNumber)
+                }
                 if let existing = studentsByNumber[student.studentNumber] {
                     if StudentEmailCandidate(
                         studentNumber: student.studentNumber,
@@ -744,7 +790,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     name: $0.name,
                     email: $0.email,
                     rosterName: studentRoster[$0.studentNumber]?.name,
-                    workbookName: studentNames[$0.studentNumber]
+                    workbookName: studentNames[$0.studentNumber],
+                    hasZeroAttendance: studentsWithZeroAttendance.contains($0.studentNumber)
                 )
             }
             .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
@@ -799,8 +846,42 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         clearEmailPanelState()
     }
 
-    @objc private func resetEmailTemplate() {
+    @objc private func resetEmailDefaults() {
+        emailSubjectField?.stringValue = AttendanceEmailTemplate.defaultSubjectTemplate
         emailTemplateView?.string = AttendanceEmailTemplate.defaultTemplate
+    }
+
+    @objc private func saveEmailDefaults() {
+        guard let subjectField = emailSubjectField, let templateView = emailTemplateView else { return }
+        emailPanel?.makeFirstResponder(nil)
+        let subject = subjectField.stringValue
+        let template = templateView.string
+        guard validateEmailTemplates(subject: subject, message: template) else { return }
+        saveEmailTemplates(subject: subject, message: template)
+
+        let alert = NSAlert()
+        alert.messageText = "Mail merge saved"
+        alert.informativeText = "The subject and message will be used for future emails."
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+    }
+
+    private func validateEmailTemplates(subject: String, message: String) -> Bool {
+        guard !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            showMessage(title: "Message template is empty", detail: "Enter a message before saving or preparing email drafts.")
+            return false
+        }
+        guard !subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            showMessage(title: "Email subject is empty", detail: "Enter a subject before saving or preparing email drafts.")
+            return false
+        }
+        return true
+    }
+
+    private func saveEmailTemplates(subject: String, message: String) {
+        UserDefaults.standard.set(message, forKey: AttendanceEmailTemplate.defaultsKey)
+        UserDefaults.standard.set(subject, forKey: AttendanceEmailTemplate.subjectDefaultsKey)
     }
 
     @objc private func emailSendModeChanged(_ sender: NSButton) {
@@ -825,10 +906,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             return
         }
         let template = emailTemplateView?.string ?? savedEmailTemplate
-        guard !template.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            showMessage(title: "Message template is empty", detail: "Enter a message before preparing email drafts.")
-            return
-        }
+        let subjectTemplate = emailSubjectField?.stringValue ?? savedEmailSubject
+        guard validateEmailTemplates(subject: subjectTemplate, message: template) else { return }
         let sendAutomatically = emailAutomaticSendButton?.state == .on
         if sendAutomatically {
             guard OutlookEmailSender.isAvailable else {
@@ -842,7 +921,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             }
         }
         let emailFont = attendanceEmailFont()
-        let subject = "Attendance data: \(start.formatted(date: .abbreviated, time: .omitted)) – \(end.formatted(date: .abbreviated, time: .omitted))"
+        let subject = AttendanceEmailTemplate.renderSubject(
+            subjectTemplate,
+            startDate: start.formatted(date: .abbreviated, time: .omitted),
+            endDate: end.formatted(date: .abbreviated, time: .omitted)
+        )
         var preparedEmails: [PreparedAttendanceEmail] = []
         for student in students {
             guard let recipient = student.recipient else { continue }
@@ -875,7 +958,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             return
         }
 
-        UserDefaults.standard.set(template, forKey: AttendanceEmailTemplate.defaultsKey)
+        saveEmailTemplates(subject: subjectTemplate, message: template)
         guard let panel = emailPanel else { return }
         window.endSheet(panel)
         panel.orderOut(nil)
@@ -965,6 +1048,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             ?? AttendanceEmailTemplate.defaultTemplate
     }
 
+    private var savedEmailSubject: String {
+        UserDefaults.standard.string(forKey: AttendanceEmailTemplate.subjectDefaultsKey)
+            ?? AttendanceEmailTemplate.defaultSubjectTemplate
+    }
+
     private func attendanceEmailFont() -> NSFont {
         NSFont(name: "Aptos", size: 12) ?? .systemFont(ofSize: 12)
     }
@@ -976,6 +1064,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         emailEndPicker = nil
         emailAllReportsButton = nil
         emailStudentTable = nil
+        emailSubjectField = nil
         emailTemplateView = nil
         emailSelectionButton = nil
         emailAutomaticSendButton = nil
