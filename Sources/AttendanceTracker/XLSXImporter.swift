@@ -21,6 +21,79 @@ struct StudentNameRecord: Equatable {
 }
 
 enum XLSXImporter {
+    static func parseEmployers(at url: URL) throws -> [EmployerStudent] {
+        let listing = try runUnzip(["-Z", "-1", url.path])
+        let members = Set(String(decoding: listing, as: UTF8.self).split(whereSeparator: \.isNewline).map(String.init))
+        let workbook = try runUnzip(["-p", url.path, "xl/workbook.xml"])
+        let relationships = try runUnzip(["-p", url.path, "xl/_rels/workbook.xml.rels"])
+        let sheet = try EmployerWorkbookSheet.path(workbook: workbook, relationships: relationships)
+        guard members.contains(sheet) else {
+            throw EmployerImportError.message("The Students worksheet could not be found in the workbook.")
+        }
+        let sharedStrings = members.contains("xl/sharedStrings.xml")
+            ? try runUnzip(["-p", url.path, "xl/sharedStrings.xml"])
+            : nil
+        return try parseEmployers(
+            sharedStringsXML: sharedStrings,
+            worksheetXML: runUnzip(["-p", url.path, sheet])
+        )
+    }
+
+    static func parseEmployers(sharedStringsXML: Data?, worksheetXML: Data) throws -> [EmployerStudent] {
+        let sharedStrings = try sharedStringsXML.map(parseSharedStrings) ?? []
+        let rows = try parseWorksheet(worksheetXML, sharedStrings: sharedStrings)
+        let required = ["studentid", "name", "year", "company", "keycontactfname", "sname", "keycontactemail"]
+        guard let headerIndex = rows.firstIndex(where: { row in
+            required.allSatisfy { name in row.values.contains(where: { normalize($0) == name }) }
+        }) else {
+            throw EmployerImportError.message("The Students worksheet must contain Student ID, Name, Year, Company, Key Contact - Fname, Sname and Key Contact Email columns.")
+        }
+        let header = rows[headerIndex]
+        var columns: [String: Int] = [:]
+        for name in required {
+            guard let column = uniqueColumn(name, in: header) else {
+                throw EmployerImportError.message("The Students worksheet contains a duplicate required column.")
+            }
+            columns[name] = column
+        }
+        var students: [EmployerStudent] = []
+        var seen = Set<String>()
+        for (index, row) in rows.enumerated() where index > headerIndex {
+            guard row.values.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else { continue }
+            func value(_ name: String) -> String {
+                guard let column = columns[name] else { return "" }
+                return (row[column] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            let number = value("studentid")
+            let name = value("name")
+            let company = value("company")
+            guard !number.isEmpty, !name.isEmpty, !company.isEmpty else {
+                throw EmployerImportError.message("Students row \(index + 1) must have a Student ID, Name and Company.")
+            }
+            guard seen.insert(number.uppercased()).inserted else {
+                throw EmployerImportError.message("Student ID \(number) appears more than once in the Students worksheet.")
+            }
+            students.append(EmployerStudent(
+                studentNumber: number,
+                name: name,
+                year: value("year"),
+                company: company,
+                contactName: [value("keycontactfname"), value("sname")].filter { !$0.isEmpty }.joined(separator: " "),
+                contactEmail: value("keycontactemail")
+            ))
+        }
+        guard !students.isEmpty else {
+            throw EmployerImportError.message("The Students worksheet contains no students.")
+        }
+        return students.sorted {
+            let companyOrder = $0.company.localizedStandardCompare($1.company)
+            if companyOrder != .orderedSame { return companyOrder == .orderedAscending }
+            let nameOrder = $0.name.localizedStandardCompare($1.name)
+            if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
+            return $0.studentNumber.localizedStandardCompare($1.studentNumber) == .orderedAscending
+        }
+    }
+
     static func parseNames(at url: URL) throws -> [String: StudentNameRecord] {
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw XLSXImporterError.workbookNotFound
@@ -155,6 +228,58 @@ enum XLSXImporter {
     }
 }
 
+private enum EmployerImportError: LocalizedError {
+    case message(String)
+    var errorDescription: String? {
+        switch self {
+        case .message(let detail): return detail
+        }
+    }
+}
+
+private final class EmployerWorkbookSheet: NSObject, XMLParserDelegate {
+    private var sheetID: String?
+    private var target: String?
+
+    static func path(workbook: Data, relationships: Data) throws -> String {
+        let delegate = EmployerWorkbookSheet()
+        for data in [workbook, relationships] {
+            let parser = XMLParser(data: data)
+            parser.delegate = delegate
+            guard parser.parse() else {
+                throw EmployerImportError.message("Could not read workbook structure: \(parser.parserError?.localizedDescription ?? "Invalid XML.")")
+            }
+        }
+        guard let target = delegate.target, !target.isEmpty else {
+            throw EmployerImportError.message("The workbook must contain a worksheet named Students.")
+        }
+        let path: String
+        if target.hasPrefix("/") {
+            path = String(target.dropFirst())
+        } else {
+            path = "xl/" + target
+        }
+        let normalized = URL(fileURLWithPath: "/" + path).standardizedFileURL.path
+        guard normalized.hasPrefix("/xl/") else {
+            throw EmployerImportError.message("The Students worksheet has an invalid workbook path.")
+        }
+        return String(normalized.dropFirst())
+    }
+
+    func parser(
+        _ parser: XMLParser, didStartElement elementName: String,
+        namespaceURI: String?, qualifiedName qName: String?, attributes: [String: String] = [:]
+    ) {
+        if elementName == "sheet", attributes["name"] == "Students" {
+            sheetID = attributes["r:id"]
+        } else if elementName == "Relationship", attributes["Id"] == sheetID,
+                  attributes["TargetMode"] != "External",
+                  attributes["Type"]?.hasSuffix("/worksheet") == true {
+            target = attributes["Target"]
+        }
+    }
+}
+
 private enum XLSXImporterError: LocalizedError {
     case workbookNotFound
     case missingWorksheet
@@ -180,9 +305,9 @@ private enum XLSXImporterError: LocalizedError {
         case .noNames:
             return "Names.xlsx does not contain any student forenames."
         case .invalidXML(let detail):
-            return "Could not parse Names.xlsx: \(detail)"
+            return "Could not parse workbook XML: \(detail)"
         case .couldNotReadWorkbook(let detail):
-            return "Could not read Names.xlsx: \(detail)"
+            return "Could not read workbook: \(detail)"
         }
     }
 }

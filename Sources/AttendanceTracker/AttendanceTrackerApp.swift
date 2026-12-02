@@ -67,6 +67,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var emptyState: NSTextField!
     private var studentRoster: [String: StudentRosterEntry] = [:]
     private var studentNames: [String: StudentNameRecord] = [:]
+    private var employerDirectory: EmployerDirectory?
+    private var employersPanel: NSPanel?
+    private var employersTable: NSTableView?
+    private var employersStatus: NSTextField?
+    private var employerContacts: [EmployerContactGroup] = []
+    private var employerEmailController: EmployerEmailController?
     private var selectedReportID: UUID?
     private var refreshingHistorySelection = false
     private var emailPanel: NSPanel?
@@ -97,6 +103,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         selectedReportID = store.reports.first?.id
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        do {
+            let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("AttendanceTracker", isDirectory: true)
+            employerDirectory = try EmployerDirectory(fileURL: directory.appendingPathComponent("employers.json"))
+        } catch {
+            showMessage(title: "Could not load employers", detail: error.localizedDescription)
+        }
         do {
             let dataDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("AttendanceTracker", isDirectory: true)
@@ -222,7 +235,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         importButton.keyEquivalentModifierMask = [.command]
 
         let heading = verticalStack([pageTitle, periodHelp], spacing: 4)
-        let topRow = NSStackView(views: [heading, spacer(), importButton])
+        let employersButton = button("Employers", symbol: "building.2", action: #selector(openEmployers))
+        let topRow = NSStackView(views: [heading, spacer(), employersButton, importButton])
         topRow.orientation = .horizontal
         topRow.alignment = .centerY
         topRow.spacing = 16
@@ -315,6 +329,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func refresh() {
+        if employersPanel != nil {
+            refreshEmployers()
+        }
         refreshingHistorySelection = true
         historyTable.reloadData()
         if let index = store.reports.firstIndex(where: { $0.id == selectedReport?.id }) {
@@ -344,6 +361,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int {
+        if tableView == employersTable {
+            return employerContacts.count
+        }
         if tableView == historyTable {
             return store.reports.count
         }
@@ -369,6 +389,19 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        if tableView == employersTable {
+            guard employerContacts.indices.contains(row),
+                  let identifier = tableColumn?.identifier.rawValue else { return nil }
+            let contact = employerContacts[row]
+            let text: String
+            switch identifier {
+            case "company": text = contact.company
+            case "contact": text = contact.contactName.isEmpty ? "Missing contact name" : contact.contactName
+            case "email": text = contact.email.isEmpty ? "Missing email" : contact.email
+            default: return nil
+            }
+            return NSTextField(labelWithString: text)
+        }
         if tableView == emailStudentTable {
             guard emailCandidates.indices.contains(row) else { return nil }
             let candidate = emailCandidates[row]
@@ -389,7 +422,169 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             }
             return checkbox
         }
+        return attendanceTableView(tableView, viewFor: tableColumn, row: row)
+    }
 
+    @objc private func openEmployers() {
+        guard employerDirectory != nil else {
+            showMessage(title: "Employers unavailable", detail: "The saved employer data could not be loaded. Restart the app after resolving the storage error.")
+            return
+        }
+        if let employersPanel {
+            employersPanel.makeKeyAndOrderFront(nil)
+            return
+        }
+        let panel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 1100, height: 620),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        panel.title = "Employers"
+        panel.contentMinSize = NSSize(width: 720, height: 350)
+        panel.isReleasedWhenClosed = false
+        panel.delegate = self
+
+        let title = NSTextField(labelWithString: "Employers")
+        title.font = .systemFont(ofSize: 20, weight: .semibold)
+        let status = secondaryLabel("")
+        employersStatus = status
+        let importButton = button("Import Workbook", symbol: "square.and.arrow.down", action: #selector(importEmployers))
+        let emailButton = button("Prepare Email", symbol: "envelope", action: #selector(prepareEmployerEmail))
+        let emailAllButton = button("Email All Employers", symbol: "envelope", action: #selector(prepareAllEmployerEmails))
+        let heading = NSStackView(views: [verticalStack([title, status], spacing: 5), spacer(), emailButton, emailAllButton, importButton])
+        heading.orientation = .horizontal
+        heading.alignment = .centerY
+        heading.spacing = 12
+
+        let table = NSTableView()
+        table.rowHeight = 28
+        table.columnAutoresizingStyle = .noColumnAutoresizing
+        table.usesAlternatingRowBackgroundColors = true
+        table.dataSource = self
+        table.delegate = self
+        for (title, identifier, width) in [
+            ("Company", "company", 270.0), ("Contact Name", "contact", 250.0),
+            ("Email Address", "email", 380.0)
+        ] {
+            let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(identifier))
+            column.title = title
+            column.width = width
+            table.addTableColumn(column)
+        }
+        employersTable = table
+        let scroll = NSScrollView()
+        scroll.documentView = table
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = true
+        scroll.borderType = .bezelBorder
+        heading.translatesAutoresizingMaskIntoConstraints = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        let content = NSView()
+        content.addSubview(heading)
+        content.addSubview(scroll)
+        NSLayoutConstraint.activate([
+            heading.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+            heading.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
+            heading.topAnchor.constraint(equalTo: content.topAnchor, constant: 20),
+            scroll.leadingAnchor.constraint(equalTo: heading.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: heading.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 16),
+            scroll.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -20)
+        ])
+        panel.contentView = content
+        employersPanel = panel
+        refreshEmployers()
+        panel.center()
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func prepareEmployerEmail() {
+        guard let table = employersTable, employerContacts.indices.contains(table.selectedRow) else {
+            showMessage(title: "Select a contact", detail: "Select the employer contact you want to email.")
+            return
+        }
+        openEmployerEmail(for: employerContacts[table.selectedRow])
+    }
+
+    @objc private func prepareAllEmployerEmails() {
+        openEmployerEmail(for: nil)
+    }
+
+    private func openEmployerEmail(for contact: EmployerContactGroup?) {
+        guard let directory = employerDirectory, !employerContacts.isEmpty else {
+            showMessage(title: "No employer contacts", detail: "Import an employer workbook before preparing emails.")
+            return
+        }
+        guard store.storageError == nil else {
+            showMessage(title: "Attendance reports unavailable", detail: store.storageError ?? "")
+            return
+        }
+        guard !store.reports.isEmpty else {
+            showMessage(title: "No attendance reports", detail: "Import an attendance report before preparing an employer email.")
+            return
+        }
+        if let existing = employerEmailController, existing.window?.isVisible == true {
+            existing.showWindow(nil)
+            showMessage(title: "Email preparation already open", detail: "Close the existing employer email window before starting another.")
+            return
+        }
+        let controller = EmployerEmailController(
+            company: contact?.company,
+            selectedContact: contact,
+            directory: directory,
+            store: store,
+            selectedReportID: selectedReportID
+        )
+        employerEmailController = controller
+        controller.showWindow(nil)
+    }
+
+    private func refreshEmployers() {
+        let contacts = EmployerContactGroup.all(students: employerDirectory?.students ?? [])
+        if contacts != employerContacts {
+            employersTable?.deselectAll(nil)
+            employerContacts = contacts
+        }
+        let companyCount = Set(contacts.map { $0.company.lowercased() }).count
+        employersStatus?.stringValue = contacts.isEmpty
+            ? "Import a workbook with a Students worksheet to get started."
+            : "\(companyCount) companies · \(contacts.count) contacts"
+        employersTable?.reloadData()
+    }
+
+    @objc private func importEmployers() {
+        guard let employerDirectory else { return }
+        let panel = NSOpenPanel()
+        guard let workbookType = UTType(filenameExtension: "xlsx") else {
+            showMessage(title: "Could not import workbook", detail: "The XLSX file type is unavailable.")
+            return
+        }
+        panel.allowedContentTypes = [workbookType]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let hasAccess = url.startAccessingSecurityScopedResource()
+            defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
+            let students = try XLSXImporter.parseEmployers(at: url)
+            if !employerDirectory.students.isEmpty {
+                let alert = NSAlert()
+                alert.messageText = "Replace imported employer data?"
+                alert.informativeText = "The current employer and student list will be replaced with \(students.count) students from this workbook."
+                alert.alertStyle = .warning
+                alert.addButton(withTitle: "Replace")
+                alert.addButton(withTitle: "Cancel")
+                guard alert.runModal() == .alertFirstButtonReturn else { return }
+            }
+            try employerDirectory.replace(with: students)
+            refreshEmployers()
+        } catch {
+            showMessage(title: "Could not import employers", detail: error.localizedDescription)
+        }
+    }
+
+    private func attendanceTableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         if tableView == historyTable {
             guard store.reports.indices.contains(row) else { return nil }
             let report = store.reports[row].excludingStudentsTakingOnly(
@@ -1075,8 +1270,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     func windowWillClose(_ notification: Notification) {
-        guard let closingWindow = notification.object as? NSWindow, closingWindow == emailPanel else { return }
-        clearEmailPanelState()
+        guard let closingWindow = notification.object as? NSWindow else { return }
+        if closingWindow == emailPanel {
+            clearEmailPanelState()
+        } else if closingWindow == employersPanel {
+            employersPanel = nil
+            employersTable = nil
+            employersStatus = nil
+        }
     }
 
     @objc private func deleteReport() {

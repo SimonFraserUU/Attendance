@@ -23,6 +23,6 @@
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>NSAppleEventsUsageDescription</key>
-    <string>Attendance Tracker uses Microsoft Outlook to send the attendance emails you explicitly confirm.</string>
+    <string>Attendance Tracker uses Microsoft Outlook to prepare employer drafts and send attendance emails you explicitly confirm.</string>
 </dict>
 </plist>

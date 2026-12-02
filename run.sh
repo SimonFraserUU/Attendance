@@ -11,6 +11,10 @@ swiftc -O \
     -target "$(uname -m)-apple-macosx14.0" \
     -o "$app/Contents/MacOS/AttendanceTracker" \
     Sources/AttendanceTracker/AttendanceModels.swift \
+    Sources/AttendanceTracker/EmployerDirectory.swift \
+    Sources/AttendanceTracker/EmployerAttendancePDF.swift \
+    Sources/AttendanceTracker/EmployerDraftBatch.swift \
+    Sources/AttendanceTracker/EmployerEmailController.swift \
     Sources/AttendanceTracker/CSVImporter.swift \
     Sources/AttendanceTracker/AttendanceEmailTemplate.swift \
     Sources/AttendanceTracker/XLSXImporter.swift \
@@ -20,6 +24,7 @@ swiftc -O \
     Sources/AttendanceTracker/LocalNotifications.swift \
     Sources/AttendanceTracker/AttendanceTrackerApp.swift \
     -framework AppKit \
+    -framework PDFKit \
     -framework UserNotifications
 
 cp Resources/Info.plist "$app/Contents/Info.plist"
